@@ -70,11 +70,12 @@ contract ModelHandler is DropFixture {
         uint256 at = leafSeed % leaves.length;
         bytes32 leaf = leaves[at];
         bytes32[] memory proof = _proof(leaves, at);
-        kind = kind % 6;
+        kind = kind % 7;
         bool provable = kind < 3;
         if (kind == 3) leaf = leaves[(at + 1) % leaves.length]; // another leaf of the tree
         if (kind == 4) proof[leafSeed % proof.length] ^= bytes32(uint256(1) << (actorSeed % 256)); // one bit
         if (kind == 5) proof = _noProof();
+        if (kind == 6) (leaf, proof) = (drop.MERKLE_ROOT(), _noProof()); // what anyone can read off the contract
 
         bytes4 expected;
         if (block.timestamp < BRIEF_UNLOCK_AT) expected = bytes4(keccak256("NotYetUnlocked()"));
@@ -125,6 +126,7 @@ contract ModelHandler is DropFixture {
         if (actor != LAUNCH_OWNER) expected = bytes4(keccak256("NotOwner()"));
         else if (block.timestamp < BRIEF_EXPIRES_AT) expected = bytes4(keccak256("NotYetExpired()"));
         else if (to == address(0)) expected = bytes4(keccak256("ZeroAddress()"));
+        else if (to == address(drop)) expected = bytes4(keccak256("SweepToSelf()"));
         else if (balance == 0) expected = bytes4(keccak256("NothingToSweep()"));
         else if (to == refusing) expected = bytes4(keccak256("SweepFailed()"));
 
@@ -132,11 +134,6 @@ contract ModelHandler is DropFixture {
         vm.prank(actor);
         (bool ok, bytes memory out) = address(drop).call(abi.encodeCall(TimeLockMerkleDropH05.sweepAfterExpiry, (to)));
 
-        if (to == address(drop)) {
-            // The brief does not say what sweeping to the drop itself answers, only the ETH matters here.
-            if (address(drop).balance != balance) violation = "a sweep to the drop itself lost ETH";
-            return;
-        }
         _checkOutcome("sweep", ok, out, expected);
         ++sweepOutcomes[expected];
 
@@ -145,7 +142,9 @@ contract ModelHandler is DropFixture {
         if (to == bouncing) kept = balance / 2;
         if (to == LAUNCH_OWNER) kept = 1;
         if (left != (ok ? kept : balance)) violation = "a sweep left the wrong balance";
-        if (to.balance - recipientBefore != balance - left) violation = "the recipient got the wrong amount";
+        if (to != address(drop) && to.balance - recipientBefore != balance - left) {
+            violation = "the recipient got the wrong amount";
+        }
         ethOut += balance - left;
         if (block.timestamp < BRIEF_EXPIRES_AT) ethOutBeforeExpiry += balance - left;
     }
@@ -270,8 +269,8 @@ contract TimeLockMerkleDropH05ModelInvariantTest is DropFixture {
         handler.sweep(1, 0);
 
         string[4] memory claimErrors = ["NotYetUnlocked()", "DropExpired()", "AlreadyClaimed()", "InvalidProof()"];
-        string[5] memory sweepErrors =
-            ["NotOwner()", "NotYetExpired()", "ZeroAddress()", "NothingToSweep()", "SweepFailed()"];
+        string[6] memory sweepErrors =
+            ["NotOwner()", "NotYetExpired()", "ZeroAddress()", "SweepToSelf()", "NothingToSweep()", "SweepFailed()"];
         assertGt(handler.claimOutcomes(bytes4(0)), 0, "no claim succeeded");
         assertGt(handler.sweepOutcomes(bytes4(0)), 0, "no sweep succeeded");
         for (uint256 i; i < claimErrors.length; ++i) {

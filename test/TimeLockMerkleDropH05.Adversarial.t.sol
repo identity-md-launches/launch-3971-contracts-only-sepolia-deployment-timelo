@@ -142,6 +142,23 @@ contract TimeLockMerkleDropH05AdversarialTest is DropFixture {
         _assertRevertsWith(alice, good, "DropExpired()");
     }
 
+    /// The public root with an empty proof, on the contract exactly as launched. The same input is what
+    /// verifyLeaf, being MerkleProof.verify and nothing else, answers true for.
+    function test_claim_thePublicRootOpensNothing() public {
+        drop = new TimeLockMerkleDropH05();
+        bytes memory data = abi.encodeWithSignature(CLAIM, uint256(0), BRIEF_MERKLE_ROOT, _noProof());
+        assertTrue(drop.verifyLeaf(BRIEF_MERKLE_ROOT, _noProof()));
+
+        vm.warp(BRIEF_UNLOCK_AT - 1);
+        _assertRevertsWith(alice, data, "NotYetUnlocked()");
+        vm.warp(BRIEF_UNLOCK_AT);
+        _assertRevertsWith(alice, data, "InvalidProof()");
+        _assertRevertsWith(LAUNCH_OWNER, data, "InvalidProof()");
+        vm.warp(BRIEF_EXPIRES_AT);
+        _assertRevertsWith(alice, data, "DropExpired()");
+        assertFalse(drop.isClaimed(0));
+    }
+
     // ---------------------------------------------------------------- deployment
 
     function test_deploy_throughAFactoryGivesTheFactoryNothing() public {
@@ -386,12 +403,14 @@ contract TimeLockMerkleDropH05AdversarialTest is DropFixture {
 
     function test_sweep_checksCallerThenTimeThenRecipientThenBalance() public {
         bytes memory toZero = abi.encodeWithSignature(SWEEP, address(0));
+        bytes memory toSelf = abi.encodeWithSignature(SWEEP, address(drop));
         vm.warp(BRIEF_EXPIRES_AT - 1);
         _assertRevertsWith(alice, toZero, "NotOwner()");
         _assertRevertsWith(LAUNCH_OWNER, toZero, "NotYetExpired()");
         vm.warp(BRIEF_EXPIRES_AT);
         _assertRevertsWith(alice, toZero, "NotOwner()");
         _assertRevertsWith(LAUNCH_OWNER, toZero, "ZeroAddress()");
+        _assertRevertsWith(LAUNCH_OWNER, toSelf, "SweepToSelf()");
         _assertRevertsWith(LAUNCH_OWNER, abi.encodeWithSignature(SWEEP, sink), "NothingToSweep()");
     }
 
@@ -458,11 +477,13 @@ contract TimeLockMerkleDropH05AdversarialTest is DropFixture {
         assertEq(sink.balance, 1 ether);
     }
 
-    /// Naming the drop itself as recipient must not lose the ETH: it is still there for a proper sweep.
+    /// Naming the drop itself as recipient is refused, logs no sweep, and the ETH is still there for a proper one.
     function test_sweep_toTheDropItselfNeverStrandsTheEth() public {
         vm.deal(address(drop), 1 ether);
         vm.warp(BRIEF_EXPIRES_AT);
-        _call(LAUNCH_OWNER, abi.encodeWithSignature(SWEEP, address(drop)));
+        vm.recordLogs();
+        _assertRevertsWith(LAUNCH_OWNER, abi.encodeWithSignature(SWEEP, address(drop)), "SweepToSelf()");
+        assertEq(vm.getRecordedLogs().length, 0, "a refused sweep logged something");
         assertEq(address(drop).balance, 1 ether);
 
         vm.prank(LAUNCH_OWNER);
