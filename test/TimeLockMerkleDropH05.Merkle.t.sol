@@ -141,6 +141,12 @@ contract TimeLockMerkleDropH05MerkleTest is DropFixture {
         vm.expectRevert(TimeLockMerkleDropH05.InvalidProof.selector);
         drop.claim(1, BRIEF_MERKLE_ROOT, _noProof());
 
+        // This tree's own root with no proof, and a real leaf with no proof.
+        vm.expectRevert(TimeLockMerkleDropH05.InvalidProof.selector);
+        drop.claim(1, root, _noProof());
+        vm.expectRevert(TimeLockMerkleDropH05.InvalidProof.selector);
+        drop.claim(1, leaves[1], _noProof());
+
         assertFalse(drop.isClaimed(1));
     }
 
@@ -183,8 +189,9 @@ contract TimeLockMerkleDropH05MerkleTest is DropFixture {
         drop.claim(0, leaves[0], _proof(leaves, 0));
     }
 
-    /// Any node of the tree proves as a "leaf": an inner node with a shorter proof, the root with none.
-    function test_property_innerNodesAndTheRootProveAsLeaves() public {
+    /// Any node below the root proves as a "leaf": an inner node with a shorter proof. The root itself, whose
+    /// only proof is the empty one, verifies in verifyLeaf but is refused by claim.
+    function test_property_innerNodesProveAsLeaves_theRootDoesNot() public {
         vm.warp(BRIEF_UNLOCK_AT);
 
         bytes32 inner = _hashPair(leaves[0], leaves[1]);
@@ -198,14 +205,17 @@ contract TimeLockMerkleDropH05MerkleTest is DropFixture {
         assertTrue(drop.isClaimed(100));
 
         assertTrue(drop.verifyLeaf(root, _noProof()));
+        vm.expectRevert(TimeLockMerkleDropH05.InvalidProof.selector);
         drop.claim(101, root, _noProof());
-        assertTrue(drop.isClaimed(101));
+        assertFalse(drop.isClaimed(101));
     }
 
     // ---------------------------------------------------------------- fuzz: trees of any shape
 
+    /// From two leaves up: a tree of one leaf has no claimable leaf (see the single-leaf test in
+    /// TimeLockMerkleDropH05.t.sol).
     function testFuzz_claim_everyLeafOfARandomTree(uint256 seed, uint8 size, uint256 timestamp) public {
-        uint256 count = bound(size, 1, 33);
+        uint256 count = bound(size, 2, 33);
         timestamp = bound(timestamp, BRIEF_UNLOCK_AT, BRIEF_EXPIRES_AT - 1);
 
         bytes32[] memory tree = new bytes32[](count);
@@ -217,6 +227,7 @@ contract TimeLockMerkleDropH05MerkleTest is DropFixture {
 
         for (uint256 i; i < count; ++i) {
             bytes32[] memory proof = _proof(tree, i);
+            assertGt(proof.length, 0);
             assertTrue(fuzzed.verifyLeaf(tree[i], proof));
             address claimant = address(uint160(uint256(keccak256(abi.encode(seed, "claimant", i)))));
             vm.prank(claimant);
@@ -230,6 +241,12 @@ contract TimeLockMerkleDropH05MerkleTest is DropFixture {
             vm.expectRevert(TimeLockMerkleDropH05.AlreadyClaimed.selector);
             fuzzed.claim(i, tree[i], proof);
         }
+        assertFalse(fuzzed.isClaimed(count));
+
+        // The tree's root, which everyone can read, opens nothing.
+        bytes32 fuzzedRoot = fuzzed.MERKLE_ROOT();
+        vm.expectRevert(TimeLockMerkleDropH05.InvalidProof.selector);
+        fuzzed.claim(count, fuzzedRoot, _noProof());
         assertFalse(fuzzed.isClaimed(count));
     }
 

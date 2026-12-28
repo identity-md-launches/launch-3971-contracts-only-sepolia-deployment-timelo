@@ -10,6 +10,7 @@ contract DropHandler is DropFixture {
     address payable public immutable sink;
 
     bytes32[] internal leaves;
+    bytes32 internal root;
 
     uint256 public deposited;
     uint256 public swept;
@@ -18,7 +19,9 @@ contract DropHandler is DropFixture {
     bool public sweptBeforeExpiry;
     bool public sweptByStranger;
     bool public invalidProofAccepted;
+    bool public emptyProofAccepted;
     bool public duplicateAccepted;
+    bool public sweptToSelf;
 
     uint256[] internal claimedIndexes;
     mapping(uint256 index => address) public expectedClaimant;
@@ -28,6 +31,7 @@ contract DropHandler is DropFixture {
     constructor(TimeLockMerkleDropH05 drop_, bytes32[] memory leaves_, address payable sink_) {
         drop = drop_;
         leaves = leaves_;
+        root = _root(leaves_);
         sink = sink_;
     }
 
@@ -78,6 +82,16 @@ contract DropHandler is DropFixture {
         } catch {}
     }
 
+    /// The root, or a real leaf, with no proof at all.
+    function claimWithoutProof(uint256 index, uint8 position, bool useRoot, address caller) external {
+        index = bound(index, 0, 600);
+        bytes32 leaf = useRoot ? root : leaves[position % leaves.length];
+        vm.prank(caller);
+        try drop.claim(index, leaf, _noProof()) {
+            emptyProofAccepted = true;
+        } catch {}
+    }
+
     function deposit(uint96 amount) external {
         amount = uint96(bound(amount, 0, 10 ether));
         vm.deal(address(this), amount);
@@ -91,6 +105,13 @@ contract DropHandler is DropFixture {
         try drop.sweepAfterExpiry(sink) {
             if (block.timestamp < BRIEF_EXPIRES_AT) sweptBeforeExpiry = true;
             swept += balance;
+        } catch {}
+    }
+
+    function sweepToSelfAsOwner() external {
+        vm.prank(LAUNCH_OWNER);
+        try drop.sweepAfterExpiry(payable(address(drop))) {
+            sweptToSelf = true;
         } catch {}
     }
 
@@ -120,7 +141,7 @@ contract TimeLockMerkleDropH05InvariantTest is DropFixture {
 
         vm.warp(BRIEF_UNLOCK_AT - 2 hours);
         targetContract(address(handler));
-        bytes4[] memory actions = new bytes4[](7);
+        bytes4[] memory actions = new bytes4[](9);
         actions[0] = DropHandler.advanceTime.selector;
         actions[1] = DropHandler.jumpToBoundary.selector;
         actions[2] = DropHandler.claimValid.selector;
@@ -128,6 +149,8 @@ contract TimeLockMerkleDropH05InvariantTest is DropFixture {
         actions[4] = DropHandler.deposit.selector;
         actions[5] = DropHandler.sweepAsOwner.selector;
         actions[6] = DropHandler.sweepAsStranger.selector;
+        actions[7] = DropHandler.claimWithoutProof.selector;
+        actions[8] = DropHandler.sweepToSelfAsOwner.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: actions}));
     }
 
@@ -137,6 +160,7 @@ contract TimeLockMerkleDropH05InvariantTest is DropFixture {
         assertEq(sink.balance, handler.swept());
         assertFalse(handler.sweptBeforeExpiry(), "swept before expiry");
         assertFalse(handler.sweptByStranger(), "swept by a non-owner");
+        assertFalse(handler.sweptToSelf(), "swept into the contract itself");
         if (block.timestamp < BRIEF_EXPIRES_AT) {
             assertEq(handler.swept(), 0);
         }
@@ -147,6 +171,7 @@ contract TimeLockMerkleDropH05InvariantTest is DropFixture {
         assertFalse(handler.claimedOutsideWindow(), "claimed outside the window");
         assertFalse(handler.duplicateAccepted(), "claimed an index twice");
         assertFalse(handler.invalidProofAccepted(), "accepted an invalid proof");
+        assertFalse(handler.emptyProofAccepted(), "accepted an empty proof");
         if (block.timestamp < BRIEF_UNLOCK_AT) {
             assertEq(handler.claims(), 0);
         }

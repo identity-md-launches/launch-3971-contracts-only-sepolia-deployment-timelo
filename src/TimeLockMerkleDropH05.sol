@@ -18,9 +18,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// `sweepAfterExpiry`, which lets the fixed `OWNER` move whatever native ETH the contract holds once the
 /// window has closed.
 ///
-/// @dev The contract checks exactly what the Merkle root can prove: that `leaf` is a node of the tree. It does
-/// not know how a leaf was built, so it does not bind a leaf to an index or to a claimant. See the README
-/// ("What the contract does not check") for what follows from that and what the operator must do off chain.
+/// @dev The contract checks what the Merkle root can prove: that `leaf` is a node of the tree below the root,
+/// shown with a proof of at least one sibling. It does not know how a leaf was built, so it does not bind a
+/// leaf to an index or to a claimant. See the README ("What the contract does not check") for what follows
+/// from that and what the operator must do off chain.
 contract TimeLockMerkleDropH05 is ReentrancyGuard {
     using BitMaps for BitMaps.BitMap;
 
@@ -76,7 +77,7 @@ contract TimeLockMerkleDropH05 is ReentrancyGuard {
     error DropExpired();
     /// @notice This index already has a claim recorded.
     error AlreadyClaimed();
-    /// @notice The proof does not connect the leaf to `MERKLE_ROOT`.
+    /// @notice The proof is empty or does not connect the leaf to `MERKLE_ROOT`.
     error InvalidProof();
     /// @notice The caller is not `OWNER`.
     error NotOwner();
@@ -84,6 +85,8 @@ contract TimeLockMerkleDropH05 is ReentrancyGuard {
     error NotYetExpired();
     /// @notice The sweep recipient is the zero address.
     error ZeroAddress();
+    /// @notice The sweep recipient is this contract, which would move nothing.
+    error SweepToSelf();
     /// @notice The contract holds no native ETH.
     error NothingToSweep();
     /// @notice The recipient refused the native ETH.
@@ -98,14 +101,19 @@ contract TimeLockMerkleDropH05 is ReentrancyGuard {
     /// @notice Records a claim for `index` if `leaf` is proven against `MERKLE_ROOT` inside the window.
     /// @dev Checks run in this order: not yet unlocked, expired, already claimed, invalid proof. The caller
     /// is recorded as the claimant. Makes no external call and moves no value.
+    ///
+    /// An empty proof is an invalid proof. `MerkleProof.verify` with no siblings only compares `leaf` with
+    /// the root, and the root is a public constant, so accepting it would let an account that holds no leaf
+    /// record a claim under any index. A tree with a single leaf (whose root is that leaf) can therefore not
+    /// be claimed from: this hour's tree must have at least two leaves.
     /// @param index The index to record the claim under. Each index can be claimed once.
     /// @param leaf The leaf to prove.
-    /// @param proof Sibling hashes from the leaf up to the root.
+    /// @param proof Sibling hashes from the leaf up to the root. At least one.
     function claim(uint256 index, bytes32 leaf, bytes32[] calldata proof) external {
         if (block.timestamp < UNLOCK_AT) revert NotYetUnlocked();
         if (block.timestamp >= EXPIRES_AT) revert DropExpired();
         if (_claimed.get(index)) revert AlreadyClaimed();
-        if (!MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
+        if (proof.length == 0 || !MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
 
         // Inside the window the timestamp is below EXPIRES_AT, so it always fits in 64 bits.
         uint64 claimedAt = uint64(block.timestamp);
@@ -117,11 +125,12 @@ contract TimeLockMerkleDropH05 is ReentrancyGuard {
 
     /// @notice Sends the contract's whole native ETH balance to `to`. Only `OWNER`, and only once the window
     /// has closed (`block.timestamp >= EXPIRES_AT`). Can be called again whenever a balance has built up.
-    /// @param to Where the ETH goes. Not the zero address.
+    /// @param to Where the ETH goes. Not the zero address and not this contract.
     function sweepAfterExpiry(address payable to) external nonReentrant {
         if (msg.sender != OWNER) revert NotOwner();
         if (block.timestamp < EXPIRES_AT) revert NotYetExpired();
         if (to == address(0)) revert ZeroAddress();
+        if (to == address(this)) revert SweepToSelf();
 
         uint256 amount = address(this).balance;
         if (amount == 0) revert NothingToSweep();
@@ -164,6 +173,8 @@ contract TimeLockMerkleDropH05 is ReentrancyGuard {
     }
 
     /// @notice Whether `proof` connects `leaf` to `MERKLE_ROOT`. Does not look at time or at claims.
+    /// @dev Exactly `MerkleProof.verify(proof, MERKLE_ROOT, leaf)`, so it answers true for the root itself
+    /// with an empty proof. `claim` is stricter: it refuses every empty proof.
     function verifyLeaf(bytes32 leaf, bytes32[] calldata proof) external pure returns (bool) {
         return MerkleProof.verify(proof, MERKLE_ROOT, leaf);
     }
